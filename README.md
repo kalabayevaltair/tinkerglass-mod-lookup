@@ -8,7 +8,7 @@ Inspired by the `#mod-ideas` **Hey! Look up!** + **m00ny** concept, `lookup` mon
 
 | Triggered Alert (Amber Top-Edge Glow + Tilted Reticle) | `Mods → Look Up` Console (`Hide in menu = On`) | Disabled / Restored (Bit-for-Bit Clean) |
 |---|---|---|
-| ![Triggered Alert](docs/goggles_triggered.png) | ![Look Up Settings](docs/goggles_settings.png) | ![Restored Clean](docs/goggles_restored.png) |
+| ![Triggered Alert](docs/screenshots/triggered.png) | ![Look Up Settings](docs/screenshots/settings1.png) | ![Restored Clean](docs/screenshots/restored.png) |
 
 ## Features
 

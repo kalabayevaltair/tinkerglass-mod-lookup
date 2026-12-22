@@ -25,9 +25,10 @@
     "optionally emits a soft piezo reminder chime via DJI BuzzerManager::playBack over a RAM-only socket"
   ],
   "images": [
-    "docs/goggles_triggered.png",
-    "docs/goggles_settings.png",
-    "docs/goggles_restored.png"
+    "docs/screenshots/settings1.png",
+    "docs/screenshots/triggered.png",
+    "docs/screenshots/restored.png",
+    "docs/screenshots/settings2.png"
   ],
   "build": {
     "preload": {
