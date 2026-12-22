@@ -35,6 +35,7 @@ typedef struct lookup_patch_state {
     int glow_active;
     int glow_x0;
     int glow_x1;
+    int glow_y0;
     int glow_h;
     uint32_t glow_count;
     uint8_t last_glow_level;
@@ -52,7 +53,19 @@ void lookup_patch_init(lookup_patch_state *st);
  * clean framebuffer bit-for-bit. */
 void lookup_patch_restore(lookup_patch_state *st);
 
-/* Stamp/update visible Look Up layers onto `fb`. Returns active patched pixels. */
+/* Compute canonical half-open glow rect [x0, x1) x [y0, y1) for clamped glow_y0. */
+int lookup_patch_glow_rect(int w, int h, int glow_y0,
+                           int *x0_out, int *y0_out, int *x1_out, int *y1_out);
+
+/* Compute stable half-open center reticle envelope [x0, x1) x [y0, y1). */
+int lookup_patch_reticle_envelope(int w, int h,
+                                  int *x0_out, int *y0_out, int *x1_out, int *y1_out);
+
+/* Stamp/update visible Look Up layers onto `fb` with top-edge glow shifted to glow_y0. */
+uint32_t lookup_patch_stamp_at(lookup_patch_state *st, const lookup_visual *vis,
+                               int glow_y0, uint32_t *fb, int w, int h, int stride);
+
+/* Stamp/update visible Look Up layers onto `fb` at y0=0. Returns active patched pixels. */
 uint32_t lookup_patch_stamp(lookup_patch_state *st, const lookup_visual *vis,
                             uint32_t *fb, int w, int h, int stride);
 

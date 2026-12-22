@@ -21,6 +21,9 @@
 #include "../lookup_imu.h"
 #include "../lookup_patch.h"
 
+#define TG_GFX0_ZONES_IMPL
+#include "../gfx0_zones.h"
+
 static void quat_from_ypr_deg(float yaw_d, float pitch_d, float roll_d,
                               float *w, float *x, float *y, float *z) {
     const float d2r = 3.14159265358979323846f / 180.0f;
@@ -488,11 +491,110 @@ static void test_backoff_no_hub_no_spam_and_ipc_protocols(void) {
            logs, ctl_acc, beep_acc);
 }
 
+static int g_evict_calls;
+static int g_evict_last_slot;
+static void test_evict_cb(void *ctx, int src_slot, const tg_gfx0_rect *rect) {
+    (void)ctx;
+    (void)rect;
+    g_evict_calls++;
+    g_evict_last_slot = src_slot;
+    /* Reentrant self-clear must NOT recurse infinitely. */
+    tg_gfx0_rect empty = { 0, 0, 0, 0, 0u };
+    tg_gfx0_zones_local_api()->set_rect(TG_GFX0_SLOT_LOOKUP_GLOW, &empty);
+}
+
+static void test_glow_shift_and_zones_disjoint(void) {
+    const int W = 1920, H = 1080;
+    size_t n = (size_t)W * (size_t)H;
+    uint32_t *fb = (uint32_t *)malloc(n * 4u);
+    uint32_t *ref = (uint32_t *)malloc(n * 4u);
+    assert(fb && ref);
+    for (size_t i = 0; i < n; i++) {
+        uint32_t v = 0xFF000000u | (uint32_t)((i * 2654435761u) & 0x00FFFFFFu);
+        fb[i] = v;
+        ref[i] = v;
+    }
+
+    lookup_patch_state *ps = (lookup_patch_state *)calloc(1, sizeof *ps);
+    assert(ps != NULL);
+    lookup_patch_init(ps);
+
+    int gx0 = 0, gy0 = 0, gx1 = 0, gy1 = 0;
+    assert(lookup_patch_glow_rect(W, H, 44, &gx0, &gy0, &gx1, &gy1) == 1);
+    assert(gx0 == 60 && gy0 == 44 && gx1 == 1860 && gy1 == 72);
+
+    int rx0 = 0, ry0 = 0, rx1 = 0, ry1 = 0;
+    assert(lookup_patch_reticle_envelope(W, H, &rx0, &ry0, &rx1, &ry1) == 1);
+    assert(rx0 == 936 && ry0 == 420 && rx1 == 984 && ry1 == 660);
+
+    lookup_visual vis = {
+        .visible = 1, .glow_level = 220, .reticle_en = 1, .alert_active = 1,
+        .pitch_d10 = -180, .roll_d10 = 120
+    };
+
+    /* Stamp with shifted glow at y=44 (below Health Bar [8, 42)). */
+    assert(lookup_patch_stamp_at(ps, &vis, 44, fb, W, H, W) > 0u);
+    for (int y = 0; y < 44; y++) {
+        assert(memcmp(&fb[(size_t)y * (size_t)W], &ref[(size_t)y * (size_t)W], (size_t)W * 4u) == 0);
+    }
+    int amber_in_shifted = 0;
+    for (int y = 44; y < 72; y++) {
+        for (int x = 60; x < 1860; x++) {
+            if (fb[(size_t)y * (size_t)W + (size_t)x] != ref[(size_t)y * (size_t)W + (size_t)x]) {
+                amber_in_shifted++;
+            }
+        }
+    }
+    assert(amber_in_shifted > 10000);
+
+    /* Steady-state short-circuit keeps glow_y0=44. */
+    assert(lookup_patch_stamp_at(ps, &vis, 44, fb, W, H, W) == ps->glow_count + ps->ret_count);
+    assert(ps->glow_y0 == 44);
+
+    /* Transition 44 -> 0 -> 44 restores previous band cleanly every time. */
+    assert(lookup_patch_stamp_at(ps, &vis, 0, fb, W, H, W) > 0u);
+    for (int y = 28; y < 72; y++) {
+        assert(memcmp(&fb[(size_t)y * (size_t)W], &ref[(size_t)y * (size_t)W], (size_t)W * 4u) == 0);
+    }
+    assert(lookup_patch_stamp_at(ps, &vis, 44, fb, W, H, W) > 0u);
+    for (int y = 0; y < 44; y++) {
+        assert(memcmp(&fb[(size_t)y * (size_t)W], &ref[(size_t)y * (size_t)W], (size_t)W * 4u) == 0);
+    }
+    lookup_patch_restore(ps);
+    assert(memcmp(fb, ref, n * 4u) == 0);
+
+    /* Verify gfx0_zones registry & non-recursive evict callback. */
+    tg_gfx0_zones_reset_local();
+    const tg_gfx0_zones_api *z = tg_gfx0_zones_local_api();
+    uint32_t ep0 = z->epoch();
+    tg_gfx0_rect rg = tg_gfx0_make_rect(60, 0, 1860, 28);
+    tg_gfx0_rect hb = tg_gfx0_make_rect(530, 8, 1390, 42);
+    z->set_rect(TG_GFX0_SLOT_LOOKUP_GLOW, &rg);
+    assert(z->epoch() > ep0);
+    uint32_t ep1 = z->epoch();
+    z->set_rect(TG_GFX0_SLOT_LOOKUP_GLOW, &rg); /* identical: no epoch bump */
+    assert(z->epoch() == ep1);
+    g_evict_calls = 0;
+    g_evict_last_slot = -1;
+    z->set_evict(TG_GFX0_SLOT_LOOKUP_GLOW, test_evict_cb, NULL);
+    z->set_rect(TG_GFX0_SLOT_HEALTH_BAR, &hb);
+    assert(g_evict_calls == 1 && g_evict_last_slot == TG_GFX0_SLOT_HEALTH_BAR);
+    tg_gfx0_rect got;
+    assert(z->get_rect(TG_GFX0_SLOT_LOOKUP_GLOW, &got) == 0); /* cleared reentrantly */
+    assert(z->get_rect(TG_GFX0_SLOT_HEALTH_BAR, &got) == 1 && got.y1 == 42);
+
+    free(ps);
+    free(fb);
+    free(ref);
+    printf("PASS glow_shift_and_zones_disjoint (shifted_px=%d)\n", amber_in_shifted);
+}
+
 int main(void) {
     test_quat_pitch_roll_accuracy_and_double_cover();
     test_set_neutral_calibration_and_reset();
     test_delay_hysteresis_menu_and_beep_cooldown();
     test_patch_glow_reticle_bit_for_bit_restore();
     test_backoff_no_hub_no_spam_and_ipc_protocols();
+    test_glow_shift_and_zones_disjoint();
     return 0;
 }

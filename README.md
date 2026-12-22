@@ -1,4 +1,4 @@
-# Look Up (`lookup` v1.0.0)
+# Look Up (`lookup` v1.0.1)
 
 Ultra-lightweight head-pitch & roll posture reminder overlay for **DJI Goggles 3** (`tinkerglass` schema-3 mod, `zv902` / `01.00.1600`).
 
@@ -36,7 +36,7 @@ Measured over 8-second `/proc` windows with `snow` off (`DT_NEEDED`: `[libdl.so,
 | Reticle only (`glow=0`, 100 Hz IMU) | 11.50% (**+0.75%**) | 3.50% (**+0.00%**) | 2.88% | ~18 µs / ~10 µs | 0 |
 | Triggered (`glow=1`, `reticle=1`, 100 Hz IMU) | 11.63% (**+0.88%**) | 3.62% (**+0.12%**) | 2.88% | ~7–8 µs / ~1 µs | 0 |
 
-> **Compatibility with `snow`:** Both `lookup` and `snow` draw directly into the same `gfx0` scanout framebuffer. When running both mods together, enable **`Hide in flight = On`** in `snow` (or disable `snow` on screens where you want zero pixel overlap) so they do not share the same `gfx0` buffer simultaneously.
+> **Compatibility with `flightdeck` & `snow` (`gfx0.zones`):** Coordinates in-process via `tg_host` service `"gfx0.zones"` (v1, RAM-only, 0 eMMC writes). When `flightdeck`'s Health Bar is active (`[x0, x1) × [8, 42)`), `lookup` automatically shifts its top-edge glow below it (`[60, 1860) × [44, 72)`) and leaves the center reticle unchanged; `snow` skips pixels/drifts inside all active `flightdeck` and `lookup` zones.
 
 ## Live Settings (`More → tinkerglass → Mods → Look Up`)
 

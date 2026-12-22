@@ -80,10 +80,11 @@ test("lookup_imu, lookup_patch, zero-libm check, contract sync, backoff, and IPC
   assert.match(header, new RegExp(`#define TG_LOOKUP_BEEP_REPEAT_MS ${contract.beep_repeat_ms}\\b`));
 
   const out = execFileSync(BIN, { encoding: "utf8" }).trim().split("\n");
-  assert.equal(out.length, 5);
+  assert.equal(out.length, 6);
   assert.match(out[0], /^PASS quat_pitch_roll_accuracy_and_double_cover/);
   assert.match(out[1], /^PASS set_neutral_calibration_and_reset$/);
   assert.match(out[2], /^PASS delay_hysteresis_menu_and_beep_cooldown/);
   assert.match(out[3], /^PASS patch_glow_reticle_bit_for_bit_restore/);
   assert.match(out[4], /^PASS backoff_no_hub_no_spam_and_ipc_protocols/);
+  assert.match(out[5], /^PASS glow_shift_and_zones_disjoint/);
 });

@@ -58,6 +58,7 @@ static void restore_reticle(lookup_patch_state *st) {
 static void restore_glow(lookup_patch_state *st) {
     if (!st->fb || !st->glow_active || st->glow_count == 0u) {
         st->glow_active = 0;
+        st->glow_y0 = 0;
         st->glow_count = 0u;
         st->last_glow_level = 0u;
         return;
@@ -65,17 +66,19 @@ static void restore_glow(lookup_patch_state *st) {
     uint32_t *fb = st->fb;
     int x0 = st->glow_x0;
     int x1 = st->glow_x1;
+    int y0 = st->glow_y0;
     int gh = st->glow_h;
     int gw = x1 - x0;
     uint32_t stride = (uint32_t)st->stride;
     for (int y = gh - 1; y >= 0; y--) {
-        uint32_t row_off = (uint32_t)y * stride + (uint32_t)x0;
+        uint32_t row_off = (uint32_t)(y0 + y) * stride + (uint32_t)x0;
         const uint32_t *src_row = &st->glow_orig[(uint32_t)y * (uint32_t)gw];
         for (int dx = gw - 1; dx >= 0; dx--) {
             fb[row_off + (uint32_t)dx] = src_row[dx];
         }
     }
     st->glow_active = 0;
+    st->glow_y0 = 0;
     st->glow_count = 0u;
     st->last_glow_level = 0u;
 }
@@ -91,6 +94,7 @@ void lookup_patch_restore(lookup_patch_state *st) {
         st->ret_count = 0u;
         st->last_ret_key = 0u;
         st->glow_active = 0;
+        st->glow_y0 = 0;
         st->glow_count = 0u;
         st->last_glow_level = 0u;
         return;
@@ -133,7 +137,51 @@ static void compute_glow_rect(int w, int h, int *x0_out, int *x1_out, int *gh_ou
     *gh_out = gh;
 }
 
-static void sync_glow(lookup_patch_state *st, uint8_t glow_level) {
+static int clamp_glow_y0(int y0, int h, int gh) {
+    if (y0 < 0) y0 = 0;
+    if (y0 > h - gh) y0 = (h > gh) ? (h - gh) : 0;
+    return y0;
+}
+
+int lookup_patch_glow_rect(int w, int h, int glow_y0,
+                           int *x0_out, int *y0_out, int *x1_out, int *y1_out) {
+    if (w <= 0 || h <= 0) return 0;
+    int x0 = 0, x1 = 0, gh = 0;
+    compute_glow_rect(w, h, &x0, &x1, &gh);
+    if (x1 <= x0 || gh <= 0 || (uint32_t)(x1 - x0) * (uint32_t)gh > LOOKUP_GLOW_MAX_PX) {
+        return 0;
+    }
+    int y0 = clamp_glow_y0(glow_y0, h, gh);
+    if (x0_out) *x0_out = x0;
+    if (y0_out) *y0_out = y0;
+    if (x1_out) *x1_out = x1;
+    if (y1_out) *y1_out = y0 + gh;
+    return 1;
+}
+
+int lookup_patch_reticle_envelope(int w, int h,
+                                  int *x0_out, int *y0_out, int *x1_out, int *y1_out) {
+    if (w <= 0 || h <= 0) return 0;
+    int cx = w / 2;
+    int cy = h / 2;
+    int max_dy = (h / 3 < 96) ? (h / 3) : 96;
+    int x0 = cx - 24;
+    int x1 = cx + 24;
+    int y0 = cy - max_dy - 24;
+    int y1 = cy + max_dy + 24;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > w) x1 = w;
+    if (y1 > h) y1 = h;
+    if (x1 <= x0 || y1 <= y0) return 0;
+    if (x0_out) *x0_out = x0;
+    if (y0_out) *y0_out = y0;
+    if (x1_out) *x1_out = x1;
+    if (y1_out) *y1_out = y1;
+    return 1;
+}
+
+static void sync_glow(lookup_patch_state *st, uint8_t glow_level, int glow_y0) {
     if (glow_level == 0u) {
         restore_glow(st);
         return;
@@ -146,18 +194,21 @@ static void sync_glow(lookup_patch_state *st, uint8_t glow_level) {
         restore_glow(st);
         return;
     }
+    int y0 = clamp_glow_y0(glow_y0, st->h, gh);
 
     uint32_t *fb = st->fb;
     uint32_t stride = (uint32_t)st->stride;
 
-    if (!st->glow_active || st->glow_x0 != x0 || st->glow_x1 != x1 || st->glow_h != gh) {
+    if (!st->glow_active || st->glow_x0 != x0 || st->glow_x1 != x1 ||
+        st->glow_y0 != y0 || st->glow_h != gh) {
         restore_glow(st);
         st->glow_x0 = x0;
         st->glow_x1 = x1;
+        st->glow_y0 = y0;
         st->glow_h = gh;
         st->glow_count = (uint32_t)gw * (uint32_t)gh;
         for (int y = 0; y < gh; y++) {
-            uint32_t row_off = (uint32_t)y * stride + (uint32_t)x0;
+            uint32_t row_off = (uint32_t)(y0 + y) * stride + (uint32_t)x0;
             uint32_t *dst_orig = &st->glow_orig[(uint32_t)y * (uint32_t)gw];
             memcpy(dst_orig, &fb[row_off], (size_t)gw * sizeof(uint32_t));
         }
@@ -186,7 +237,7 @@ static void sync_glow(lookup_patch_state *st, uint8_t glow_level) {
         }
 
         uint32_t base_a = (a_y * (uint32_t)glow_level + 127u) / 255u;
-        uint32_t row_off = (uint32_t)y * stride + (uint32_t)x0;
+        uint32_t row_off = (uint32_t)(y0 + y) * stride + (uint32_t)x0;
         const uint32_t *orig_row = &st->glow_orig[(uint32_t)y * (uint32_t)gw];
 
         for (int dx = 0; dx < gw; dx++) {
@@ -295,8 +346,8 @@ static uint32_t build_ret_key(uint8_t reticle_en, uint8_t mode, int dy_px, int r
     return k ? k : 1u;
 }
 
-uint32_t lookup_patch_stamp(lookup_patch_state *st, const lookup_visual *vis,
-                            uint32_t *fb, int w, int h, int stride) {
+uint32_t lookup_patch_stamp_at(lookup_patch_state *st, const lookup_visual *vis,
+                               int glow_y0, uint32_t *fb, int w, int h, int stride) {
     if (!st) return 0u;
     if (!vis || !vis->visible || !fb || w <= 0 || h <= 0 || stride < w) {
         lookup_patch_restore(st);
@@ -325,11 +376,16 @@ uint32_t lookup_patch_stamp(lookup_patch_state *st, const lookup_visual *vis,
         else mode = 0u;
     }
 
+    int gx0 = 0, gy0 = 0, gx1 = 0, gy1 = 0;
+    int clamped_y0 = lookup_patch_glow_rect(w, h, glow_y0, &gx0, &gy0, &gx1, &gy1) ? gy0 : 0;
+
     uint32_t want_ret_key = build_ret_key(vis->reticle_en, mode, dy_px, roll_deg);
     uint8_t want_glow = vis->glow_level;
 
     int same_fb = (st->fb == fb && st->w == w && st->h == h && st->stride == stride);
-    if (same_fb && want_glow == st->last_glow_level && want_ret_key == st->last_ret_key) {
+    int glow_changed = (want_glow != st->last_glow_level) ||
+                       (want_glow != 0u && clamped_y0 != st->glow_y0);
+    if (same_fb && !glow_changed && want_ret_key == st->last_ret_key) {
         return st->glow_count + st->ret_count;
     }
 
@@ -339,16 +395,14 @@ uint32_t lookup_patch_stamp(lookup_patch_state *st, const lookup_visual *vis,
         st->w = w;
         st->h = h;
         st->stride = stride;
-    } else if (want_glow != st->last_glow_level) {
+    } else {
         /* Always clear reticle BEFORE modifying glow layer so glow_orig never
          * captures reticle pixels and reverse restore order stays exact. */
         restore_reticle(st);
-    } else {
-        restore_reticle(st);
     }
 
-    if (!same_fb || want_glow != st->last_glow_level) {
-        sync_glow(st, want_glow);
+    if (!same_fb || glow_changed) {
+        sync_glow(st, want_glow, clamped_y0);
     }
 
     if (vis->reticle_en) {
@@ -373,4 +427,9 @@ uint32_t lookup_patch_stamp(lookup_patch_state *st, const lookup_visual *vis,
 
     dsb_st_barrier();
     return st->glow_count + st->ret_count;
+}
+
+uint32_t lookup_patch_stamp(lookup_patch_state *st, const lookup_visual *vis,
+                            uint32_t *fb, int w, int h, int stride) {
+    return lookup_patch_stamp_at(st, vis, 0, fb, w, h, stride);
 }

@@ -4,7 +4,7 @@
   "sdk": "^1.0.0",
   "id": "lookup",
   "name": "Look Up",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "summary": "Ultra-lightweight head-pitch & roll posture reminder overlay using core.hub IMU (0 EW redraws, 0 eMMC writes).",
   "description": "Monitors DJI Goggles 3 head pitch and roll at 100 Hz via core.hub and draws an ultra-lightweight direct scanout overlay on gfx0 with zero Embedded Wizard redraws and zero eMMC flash writes. Shows a soft amber top-edge glow when your head stays tilted down past the configured threshold and delay (with hysteresis), an optional center-point horizon reticle showing calibrated neutral pitch and roll, and an optional soft piezo beep.",
   "authors": ["kalabayevaltair"],

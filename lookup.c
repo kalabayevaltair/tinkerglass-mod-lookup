@@ -43,6 +43,9 @@
 #include "lookup_imu.h"
 #include "lookup_patch.h"
 
+#define TG_GFX0_ZONES_IMPL
+#include "gfx0_zones.h"
+
 TG_MOD("lookup");
 
 #define FRAME_BYTES ((size_t)TG_SCREEN_W * (size_t)TG_SCREEN_H * 4u)
@@ -50,7 +53,9 @@ TG_MOD("lookup");
 
 static const tg_host *H;
 static const tg_display_api *g_disp;
+static const tg_gfx0_zones_api *g_zones;
 static volatile int g_active;
+static volatile uint32_t g_zone_dirty;
 static void *volatile g_root;
 
 static volatile uint32_t g_cfg_word;
@@ -171,6 +176,73 @@ static int g_fb_logged;
 
 static lookup_patch_state g_patch;
 
+static int lookup_glow_y0_for_zones(void) {
+    if (!g_zones || !g_zones->get_rect) return 0;
+    tg_gfx0_rect hb;
+    if (g_zones->get_rect(TG_GFX0_SLOT_HEALTH_BAR, &hb) && hb.y1 > hb.y0) {
+        return (int)hb.y1 + 2;
+    }
+    return 0;
+}
+
+static void lookup_clear_zones(void) {
+    if (!g_zones || !g_zones->set_rect) return;
+    tg_gfx0_rect empty = { 0, 0, 0, 0, 0u };
+    g_zones->set_rect(TG_GFX0_SLOT_LOOKUP_GLOW, &empty);
+    g_zones->set_rect(TG_GFX0_SLOT_LOOKUP_RET, &empty);
+}
+
+static void lookup_publish_zones(const lookup_visual *vis, int active, int glow_y0) {
+    if (!g_zones || !g_zones->set_rect) return;
+    tg_gfx0_rect rg = { 0, 0, 0, 0, 0u };
+    tg_gfx0_rect rr = { 0, 0, 0, 0, 0u };
+    if (active && vis && vis->visible) {
+        int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+        if (vis->glow_level > 0u &&
+            lookup_patch_glow_rect(TG_SCREEN_W, TG_SCREEN_H, glow_y0, &x0, &y0, &x1, &y1)) {
+            rg = tg_gfx0_make_rect(x0, y0, x1, y1);
+        }
+        if (vis->reticle_en &&
+            lookup_patch_reticle_envelope(TG_SCREEN_W, TG_SCREEN_H, &x0, &y0, &x1, &y1)) {
+            rr = tg_gfx0_make_rect(x0, y0, x1, y1);
+        }
+    }
+    g_zones->set_rect(TG_GFX0_SLOT_LOOKUP_GLOW, &rg);
+    g_zones->set_rect(TG_GFX0_SLOT_LOOKUP_RET, &rr);
+}
+
+static void on_zone_evict(void *ctx, int src_slot, const tg_gfx0_rect *rect) {
+    (void)ctx;
+    if (src_slot == TG_GFX0_SLOT_HEALTH_BAR) {
+        lookup_patch_restore(&g_patch);
+        if (g_zones && g_zones->set_rect) {
+            tg_gfx0_rect empty = { 0, 0, 0, 0, 0u };
+            g_zones->set_rect(TG_GFX0_SLOT_LOOKUP_GLOW, &empty);
+        }
+        (void)__atomic_add_fetch(&g_zone_dirty, 1u, __ATOMIC_RELEASE);
+        return;
+    }
+    if (rect && rect->active && g_patch.fb) {
+        int overlaps = 0;
+        if (g_patch.glow_active) {
+            tg_gfx0_rect g = tg_gfx0_make_rect(g_patch.glow_x0, g_patch.glow_y0,
+                                              g_patch.glow_x1, g_patch.glow_y0 + g_patch.glow_h);
+            if (tg_gfx0_rect_overlaps(&g, rect)) overlaps = 1;
+        }
+        if (!overlaps && g_patch.ret_count > 0u) {
+            int rx0 = 0, ry0 = 0, rx1 = 0, ry1 = 0;
+            if (lookup_patch_reticle_envelope(g_patch.w, g_patch.h, &rx0, &ry0, &rx1, &ry1)) {
+                tg_gfx0_rect rr = tg_gfx0_make_rect(rx0, ry0, rx1, ry1);
+                if (tg_gfx0_rect_overlaps(&rr, rect)) overlaps = 1;
+            }
+        }
+        if (overlaps) {
+            lookup_patch_restore(&g_patch);
+            (void)__atomic_add_fetch(&g_zone_dirty, 1u, __ATOMIC_RELEASE);
+        }
+    }
+}
+
 static struct {
     uint64_t win_start_us;
     uint32_t ui_calls;
@@ -182,9 +254,10 @@ static struct {
 } g_perf;
 
 static uint64_t fb_sample_hash(const uint32_t *fb) {
+    /* y in {96..1020}: avoids Health Bar [8,42), shifted Lookup glow [44,72), and reticle [936,984). */
     uint64_t h = 0xCBF29CE484222325ULL;
     for (int gy = 0; gy < 8; gy++) {
-        size_t y = (size_t)(64 + gy * 136);
+        size_t y = (size_t)(96 + gy * 132);
         for (int gx = 0; gx < 8; gx++) {
             size_t x = (size_t)(120 + gx * 240);
             h ^= (uint64_t)fb[y * TG_SCREEN_W + x];
@@ -387,7 +460,13 @@ __attribute__((visibility("default"))) int CoreRoot__DoesNeedUpdate(void *root) 
         lookup_visual vis = lookup_vis_unpack(__atomic_load_n(&g_vis_word, __ATOMIC_ACQUIRE));
         if (cfg.enabled && !hidden && !menu_hidden && vis.visible) {
             uint32_t *fb = pick_front_fb(cur_frames);
-            if (fb) lookup_patch_stamp(&g_patch, &vis, fb, TG_SCREEN_W, TG_SCREEN_H, TG_SCREEN_W);
+            if (fb) {
+                int gy0 = lookup_glow_y0_for_zones();
+                lookup_publish_zones(&vis, 1, gy0);
+                lookup_patch_stamp_at(&g_patch, &vis, gy0, fb, TG_SCREEN_W, TG_SCREEN_H, TG_SCREEN_W);
+            }
+        } else {
+            lookup_clear_zones();
         }
     }
     return need;
@@ -429,8 +508,16 @@ __attribute__((visibility("default"))) void CoreRoot__EndUpdate(void *root) {
             if (vis.visible) {
                 unsigned long cur_frames = g_disp && g_disp->frames ? g_disp->frames() : 0;
                 uint32_t *fb = pick_front_fb(cur_frames);
-                if (fb) lookup_patch_stamp(&g_patch, &vis, fb, TG_SCREEN_W, TG_SCREEN_H, TG_SCREEN_W);
+                if (fb) {
+                    int gy0 = lookup_glow_y0_for_zones();
+                    lookup_publish_zones(&vis, 1, gy0);
+                    lookup_patch_stamp_at(&g_patch, &vis, gy0, fb, TG_SCREEN_W, TG_SCREEN_H, TG_SCREEN_W);
+                }
+            } else {
+                lookup_clear_zones();
             }
+        } else {
+            lookup_clear_zones();
         }
     }
 }
@@ -453,6 +540,7 @@ static void ui_step(void *arg) {
     lookup_visual vis = lookup_vis_unpack(__atomic_load_n(&g_vis_word, __ATOMIC_ACQUIRE));
     if (!cfg.enabled || hidden || !root || menu_hidden || !vis.visible) {
         lookup_patch_restore(&g_patch);
+        lookup_clear_zones();
         __atomic_store_n(&g_ui_pending, 0, __ATOMIC_RELEASE);
         return;
     }
@@ -465,8 +553,11 @@ static void ui_step(void *arg) {
         return;
     }
 
+    int gy0 = lookup_glow_y0_for_zones();
+    lookup_publish_zones(&vis, 1, gy0);
+
     uint64_t tp0 = mono_us();
-    uint32_t px_n = lookup_patch_stamp(&g_patch, &vis, fb, TG_SCREEN_W, TG_SCREEN_H, TG_SCREEN_W);
+    uint32_t px_n = lookup_patch_stamp_at(&g_patch, &vis, gy0, fb, TG_SCREEN_W, TG_SCREEN_H, TG_SCREEN_W);
     uint64_t patch_us = mono_us() - tp0;
     uint64_t t_end = mono_us();
 
@@ -655,6 +746,8 @@ static void *worker(void *arg) {
     int pop_open = 0;
     uint64_t last_posted_vis = 0ULL;
     unsigned long last_posted_frames = 0UL;
+    uint32_t last_posted_zone_dirty = 0u;
+    int last_posted_hb_y1 = -1;
     int last_posted_active = 0;
     int post_errs = 0;
 
@@ -764,10 +857,20 @@ static void *worker(void *arg) {
             __atomic_store_n(&g_imu_alerts, imu.alert_count, __ATOMIC_RELAXED);
 
             unsigned long cur_frames = g_disp && g_disp->frames ? g_disp->frames() : 0;
+            uint32_t cur_zone_dirty = __atomic_load_n(&g_zone_dirty, __ATOMIC_ACQUIRE);
+            int cur_hb_y1 = 0;
+            if (g_zones && g_zones->get_rect) {
+                tg_gfx0_rect hb;
+                if (g_zones->get_rect(TG_GFX0_SLOT_HEALTH_BAR, &hb) && hb.y1 > hb.y0) {
+                    cur_hb_y1 = (int)hb.y1;
+                }
+            }
             int want_active = (!menu_hidden && vis.visible) ? 1 : 0;
             int need_ui = (vis_word != last_posted_vis) ||
                           (want_active != last_posted_active) ||
-                          (want_active && cur_frames != last_posted_frames);
+                          (want_active && cur_frames != last_posted_frames) ||
+                          (want_active && cur_zone_dirty != last_posted_zone_dirty) ||
+                          (want_active && cur_hb_y1 != last_posted_hb_y1);
 
             if (need_ui && !__atomic_load_n(&g_ui_pending, __ATOMIC_ACQUIRE) &&
                 g_disp && g_disp->ui_post) {
@@ -780,6 +883,8 @@ static void *worker(void *arg) {
                     post_errs = 0;
                     last_posted_vis = vis_word;
                     last_posted_frames = cur_frames;
+                    last_posted_zone_dirty = cur_zone_dirty;
+                    last_posted_hb_y1 = cur_hb_y1;
                     last_posted_active = want_active;
                 }
             }
@@ -835,6 +940,10 @@ __attribute__((visibility("default"))) int tg_mod_init(const tg_host *host) {
 
     load_config();
     lookup_patch_init(&g_patch);
+    g_zones = tg_gfx0_zones_acquire(host);
+    if (g_zones && g_zones->set_evict) {
+        g_zones->set_evict(TG_GFX0_SLOT_LOOKUP_GLOW, on_zone_evict, NULL);
+    }
     (void)lookup_beep_start(host);
     __atomic_store_n(&g_active, 1, __ATOMIC_RELEASE);
 
